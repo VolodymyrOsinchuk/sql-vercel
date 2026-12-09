@@ -1,24 +1,24 @@
 const User = require("../models/user");
+const { AppError, catchAsync } = require("../middleware/errorHandler");
 
-exports.getAllUsers = async (req, res) => {
-  try {
-    const users = await User.findAll();
+const publicAttributes = { exclude: ["password"] };
 
-    res.status(200).json(users);
-  } catch (error) {
-    console.log("🚀 ~ exports.getAllUsers= ~ error:", error);
+exports.getAllUsers = catchAsync(async (req, res) => {
+  const users = await User.findAll({ attributes: publicAttributes });
+  res.status(200).json(users);
+});
+
+exports.getUser = catchAsync(async (req, res) => {
+  const { id } = req.params;
+
+  if (!/^\d+$/.test(id)) {
+    throw new AppError("Identifiant utilisateur invalide.", 400);
   }
-};
 
-exports.getUser = async (req, res) => {
-  // console.log("req.user ", req.user);
-  // console.log("res.locals ", res.locals);
-  try {
-    const user = await User.findOne({ where: { id: req.params.id } });
-    // console.log("🚀 ~ exports.getUser= ~ user:", user);
-    user.password = undefined;
-    res.status(200).json(user);
-  } catch (error) {
-    console.log("🚀 ~ exports.getUser= ~ error:", error);
+  const user = await User.findByPk(id, { attributes: publicAttributes });
+  if (!user) {
+    throw new AppError("Utilisateur introuvable.", 404);
   }
-};
+
+  res.status(200).json(user);
+});

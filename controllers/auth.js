@@ -1,123 +1,161 @@
-const User = require("../models/user");
 const bcrypt = require("bcryptjs");
-var jwt = require("jsonwebtoken");
+const jwt = require("jsonwebtoken");
+const User = require("../models/user");
+const { AppError, catchAsync } = require("../middleware/errorHandler");
 
-const signToken = (id) => {
-  return jwt.sign(
-    { id },
-    process.env.JWT_SECRET,
-    // { algorithm: "RS256" },
-    {
-      expiresIn: process.env.JWT_EXPIRES_IN,
-    },
-  );
-};
+const SALT_ROUNDS = 12;
+const MIN_PASSWORD_LENGTH = 8;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const isNonEmptyString = (value) =>
+  typeof value === "string" && value.trim() !== "";
+
+const signToken = (id) =>
+  jwt.sign({ id }, process.env.JWT_SECRET, {
+    expiresIn: process.env.JWT_EXPIRES_IN,
+  });
 
 const createSendToken = (user, res) => {
   const token = signToken(user.id);
+  const cookieExpiresInDays = Number(process.env.JWT_COOKIE_EXPIRES_IN);
 
-  const cookieOptions = {
-    expires: new Date(
-      Date.now() + process.env.JWT_COOKIE_EXPIRES_IN * 24 * 60 * 60 * 1000,
-    ),
+  res.cookie("jwt", token, {
+    expires: new Date(Date.now() + cookieExpiresInDays * 24 * 60 * 60 * 1000),
     httpOnly: true,
-  };
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+  });
 
-  if (process.env.NODE_ENV === "production") cookieOptions.secure = true;
-
-  res.cookie("jwt", token, cookieOptions);
-
-  user.password = undefined;
   res.status(200).json({ token });
 };
 
-exports.register = async (req, res) => {
+exports.register = catchAsync(async (req, res) => {
   const { name, email, password } = req.body;
 
-  const user = await User.findOne({ where: { email: email } });
-  console.log("🚀 ~  user:", user);
-
-  if (user.email === email) {
-    return res
-      .status(400)
-      .json({ message: `User with email '${email}' already exist` });
+  if (!isNonEmptyString(email) || !isNonEmptyString(password)) {
+    throw new AppError("Email et mot de passe requis.", 400);
   }
-  const salt = bcrypt.genSaltSync(10);
-  var hashedPassword = bcrypt.hashSync(password, salt);
-  try {
-    const newUser = await User.create({
-      name,
-      email,
-      password: hashedPassword,
-    });
-
-    res.status(201).json(newUser);
-  } catch (error) {
-    console.log("🚀 ~ exports.register= ~ error:", error);
+  if (!EMAIL_REGEX.test(email)) {
+    throw new AppError("Adresse email invalide.", 400);
   }
-};
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    throw new AppError(
+      `Le mot de passe doit contenir au moins ${MIN_PASSWORD_LENGTH} caractères.`,
+      400,
+    );
+  }
 
-exports.login = async (req, res) => {
+  const existing = await User.findOne({ where: { email }, attributes: ["id"] });
+  if (existing) {
+    throw new AppError(`User with email '${email}' already exist`, 400);
+  }
+
+  const hashedPassword = await bcrypt.hash(password, SALT_ROUNDS);
+  const newUser = await User.create({ name, email, password: hashedPassword });
+
+  const safeUser = newUser.toJSON();
+  delete safeUser.password;
+
+  res.status(201).json(safeUser);
+});
+
+exports.login = catchAsync(async (req, res) => {
   const { email, password } = req.body;
 
-  try {
-    // 1) Check if the email and password exists
-    if (!email || !password) {
-      return res
-        .status(400)
-        .json({ message: "Please enter a email or password." });
-    }
-
-    // 2) Check if user exists && password is correct
-    const user = await User.findOne({ where: { email: email } });
-    // console.log("🚀 ~ exports.login= ~ user:", user);
-
-    if (!user || (await !bcrypt.compareSync(password, user.password))) {
-      return res
-        .status(400)
-        .json({ message: "Email or password is incorrect" });
-    }
-    // 3) if everything is OK, send token to client
-    createSendToken(user, res);
-
-    // res.status(200).json({ msg: "login successful" });
-  } catch (error) {
-    console.log("🚀 ~ exports.login= ~ error:", error);
+  if (!isNonEmptyString(email) || !isNonEmptyString(password)) {
+    throw new AppError("Veuillez saisir un email et un mot de passe.", 400);
   }
-};
+
+  const user = await User.findOne({ where: { email } });
+  const isValid =
+    Boolean(user?.password) && (await bcrypt.compare(password, user.password));
+
+  if (!isValid) {
+    throw new AppError("Email ou mot de passe incorrect.", 401);
+  }
+
+  createSendToken(user, res);
+});
 
 exports.logout = (req, res) => {
   res.clearCookie("jwt", {
     httpOnly: true,
-    secure: true,
-    expires: new Date(Date.now() + 10 * 1000),
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
   });
-
   res.status(200).json({ message: "success logout" });
 };
 
-exports.protect = async (req, res, next) => {
-  // console.log("req.headers", req.headers);
-  // console.log("req.cookies", req.cookies.jwt);
-  let token;
-  if (req.cookies.jwt) {
-    token = req.cookies.jwt;
-  }
-
+exports.protect = catchAsync(async (req, res, next) => {
+  const token = req.cookies.jwt;
   if (!token) {
-    return next(new Error("You ate not logged in! Please try again"));
+    throw new AppError(
+      "Vous n'êtes pas connecté. Veuillez vous connecter.",
+      401,
+    );
   }
 
-  const decoded = await jwt.verify(token, process.env.JWT_SECRET);
-  console.log("🚀 ~ exports.protect= ~ decoded:", decoded);
+  let decoded;
+  try {
+    decoded = jwt.verify(token, process.env.JWT_SECRET);
+  } catch {
+    throw new AppError("Session invalide ou expirée.", 401);
+  }
 
-  const currentUser = await User.findByPk(decoded.id);
-  console.log("🚀 ~ exports.protect= ~ currentUser:", currentUser);
-
+  const currentUser = await User.findByPk(decoded.id, {
+    attributes: { exclude: ["password"] },
+  });
   if (!currentUser) {
-    return new Error("The user belonging to this token does not longer exist");
+    throw new AppError("L'utilisateur de ce token n'existe plus.", 401);
   }
+
   req.user = currentUser;
   res.locals.user = currentUser;
   next();
-};
+});
+
+// À utiliser après `protect`. Non appliqué pour l'instant.
+// Exemple : router.delete("/:id", protect, restrictTo("admin"), deleteUser);
+exports.restrictTo =
+  (...roles) =>
+  (req, res, next) => {
+    if (!roles.includes(req.user.role)) {
+      return next(new AppError("Action non autorisée.", 403));
+    }
+    next();
+  };
+
+exports.changePassword = catchAsync(async (req, res) => {
+  const { currentPassword, newPassword } = req.body;
+
+  if (!isNonEmptyString(currentPassword) || !isNonEmptyString(newPassword)) {
+    throw new AppError(
+      "Mot de passe actuel et nouveau mot de passe requis.",
+      400,
+    );
+  }
+  if (newPassword.length < MIN_PASSWORD_LENGTH) {
+    throw new AppError(
+      `Le nouveau mot de passe doit contenir au moins ${MIN_PASSWORD_LENGTH} caractères.`,
+      400,
+    );
+  }
+  if (newPassword === currentPassword) {
+    throw new AppError(
+      "Le nouveau mot de passe doit être différent de l'actuel.",
+      400,
+    );
+  }
+
+  // `req.user` vient de `protect`, qui exclut le hash : on le recharge ici
+  const user = await User.findByPk(req.user.id);
+  const isCurrentValid = await bcrypt.compare(currentPassword, user.password);
+  if (!isCurrentValid) {
+    throw new AppError("Mot de passe actuel incorrect.", 400);
+  }
+
+  user.password = await bcrypt.hash(newPassword, SALT_ROUNDS);
+  await user.save();
+
+  res.status(200).json({ message: "Mot de passe modifié avec succès." });
+});

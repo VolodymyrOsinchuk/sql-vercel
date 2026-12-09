@@ -1,5 +1,4 @@
 const { DataTypes } = require("sequelize");
-
 const sequelize = require("../db");
 
 const User = sequelize.define(
@@ -23,8 +22,14 @@ const User = sequelize.define(
       type: DataTypes.STRING,
       allowNull: true,
     },
+    role: {
+      type: DataTypes.STRING(20),
+      allowNull: false,
+      defaultValue: "user",
+      validate: { isIn: [["user", "admin"]] },
+    },
   },
-  { timestamps: true }
+  { timestamps: true },
 );
 
 module.exports = User;

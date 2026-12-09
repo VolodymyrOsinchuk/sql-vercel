@@ -4,7 +4,9 @@ const { protect } = require("../controllers/auth");
 
 const router = Router();
 
+router.use(protect);
+
 router.get("/", getAllUsers);
-router.get("/:id", protect, getUser);
+router.get("/:id", getUser);
 
 module.exports = router;
